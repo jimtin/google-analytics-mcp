@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Start the project-local GA4 MCP over stdio. Never exposes an HTTP endpoint."""
+import os
+from pathlib import Path
+import re
+import shlex
+import stat
+import sys
+
+base = Path(__file__).resolve().parent
+server = base / ".venv" / "bin" / "analytics-mcp"
+config = base / "config.env"
+
+def fail(message):
+    print(f"ga-mcp-local: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+if sys.argv[1:] not in ([], ["--tools-only"]):
+    fail("only --tools-only is accepted; write flags and remote transports are disabled")
+if not server.is_file():
+    fail("the project-local analytics-mcp package is not installed")
+
+env = {key: value for key, value in os.environ.items() if not key.startswith("ANALYTICS_MCP_")}
+for key in ("GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_PROJECT_ID",
+            "GCP_PROJECT", "CLOUDSDK_CORE_PROJECT", "GOOGLE_GHA_CREDS_PATH"):
+    env.pop(key, None)
+if sys.argv[1:]:
+    # Force Google ADC to fail for data calls rather than falling through to ambient credentials.
+    env["GOOGLE_APPLICATION_CREDENTIALS"] = str(base / ".mcp-tools-only-no-credential")
+    env["GOOGLE_CLOUD_PROJECT"] = "ga-mcp-tools-only"
+    if Path(env["GOOGLE_APPLICATION_CREDENTIALS"]).exists():
+        fail("the isolated tools-only configuration is not available")
+else:
+    if not config.is_file():
+        fail("waiting for local read-only Google credentials in config.env")
+    allowed = {"GA_MCP_PROJECT_ID", "GA_MCP_CREDENTIALS"}
+    values = {}
+    for raw in config.read_text().splitlines():
+        item = raw.strip()
+        if not item or item.startswith("#"):
+            continue
+        k, sep, value = item.partition("=")
+        if not sep or k not in allowed or k in values:
+            fail("config.env contains an unsupported or repeated setting")
+        parts = shlex.split(value, comments=False, posix=True)
+        if len(parts) != 1 or not parts[0]:
+            fail("each config setting needs exactly one value")
+        values[k] = parts[0]
+    if allowed != set(values) or not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", values["GA_MCP_PROJECT_ID"]):
+        fail("config.env requires a valid project ID and credential file")
+    credentials = Path(values["GA_MCP_CREDENTIALS"]).expanduser()
+    if not credentials.is_absolute() or not credentials.is_file():
+        fail("credential file must be an existing absolute path")
+    mode = credentials.stat()
+    if mode.st_uid != os.getuid() or stat.S_IMODE(mode.st_mode) & 0o077:
+        fail("credential file must be owned by this user and may not be group- or world-readable")
+    env["GOOGLE_APPLICATION_CREDENTIALS"] = str(credentials)
+    env["GOOGLE_CLOUD_PROJECT"] = values["GA_MCP_PROJECT_ID"]
+    env["GOOGLE_PROJECT_ID"] = values["GA_MCP_PROJECT_ID"]
+os.execve(str(server), [str(server), "--transport", "stdio"], env)

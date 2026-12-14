@@ -1,0 +1,14 @@
+config.env
+.env
+.env.*
+.venv/
+__pycache__/
+*.py[cod]
+*.bak*
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+*.json
+!mcp-server.example.json
